@@ -1,0 +1,563 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Lumenia - Game Cahaya Phaser.js</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background: linear-gradient(145deg, #0a0f2a 0%, #050814 100%);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            font-family: 'Segoe UI', 'Poppins', 'Courier New', monospace;
+            overflow: hidden;
+        }
+        canvas {
+            box-shadow: 0 0 30px rgba(98, 0, 234, 0.4);
+            border-radius: 24px;
+            border: 2px solid rgba(255, 200, 255, 0.3);
+        }
+        #game-container {
+            position: relative;
+        }
+        .controls-info {
+            position: absolute;
+            bottom: 20px;
+            left: 0;
+            right: 0;
+            text-align: center;
+            color: #ccd6ff;
+            background: rgba(0,0,0,0.6);
+            backdrop-filter: blur(6px);
+            width: fit-content;
+            margin: 0 auto;
+            padding: 8px 20px;
+            border-radius: 60px;
+            font-size: 14px;
+            font-weight: 500;
+            pointer-events: none;
+            z-index: 10;
+            font-family: monospace;
+            letter-spacing: 1px;
+        }
+        @media (max-width: 700px) {
+            .controls-info { font-size: 10px; bottom: 12px; }
+        }
+    </style>
+    <script src="https://cdn.jsdelivr.net/npm/phaser@3.80.1/dist/phaser.min.js"></script>
+</head>
+<body>
+<div id="game-container">
+    <div class="controls-info">
+        ✨ [← →] atau [A D] gerakkan Lumenia &nbsp;&nbsp;|&nbsp;&nbsp; 🌟 Kumpulkan cahaya untuk mengusir kegelapan &nbsp;&nbsp;|&nbsp;&nbsp; 💫 Skor tertinggi
+    </div>
+</div>
+<script>
+    (function() {
+        // --- Konfigurasi Game ---
+        const CONFIG = {
+            width: 1000,
+            height: 600,
+            playerSpeed: 320,
+            lightOrbSpeed: 180,
+            shadowSpeed: 140,
+            spawnOrbInterval: 750,    // ms
+            spawnShadowInterval: 2200,
+            maxOrbs: 30,
+            maxShadows: 8,
+            invincibleDuration: 1100,  // ms setelah terkena shadow
+            shadowDamage: 1,
+            startingLives: 3,
+            pointsPerOrb: 10,
+            backgroundColor: '#0b1120'
+        };
+
+        // --- Game State Global (akan di-reset saat restart) ---
+        let gameInstance = null;
+
+        // ========== SCENE UTAMA ==========
+        class LumeniaGame extends Phaser.Scene {
+            constructor() {
+                super({ key: 'LumeniaGame' });
+                this.player = null;
+                this.orbs = null;
+                this.shadows = null;
+                this.cursors = null;
+                this.score = 0;
+                this.lives = CONFIG.startingLives;
+                this.scoreText = null;
+                this.livesText = null;
+                this.gameOverFlag = false;
+                this.invincible = false;
+                this.invincibleTween = null;
+                this.lastHitTime = 0;
+                this.orbSound = null;     // efek suara sederhana (generated)
+                this.hitSound = null;
+                this.backgroundStars = null;
+                this.glowEmitter = null;
+                this.lumenGlow = null;
+            }
+
+            preload() {
+                // Buat grafik sederhana (lingkaran dan bentuk) karena tidak perlu asset eksternal
+                this.createGraphicsAssets();
+                // Audio synthetic (menggunakan Web Audio via Phaser's Sound)
+            }
+
+            createGraphicsAssets() {
+                // Player (Lumenia - bola cahaya bercahaya)
+                let playerGraphics = this.make.graphics({ x: 0, y: 0, add: false });
+                playerGraphics.fillStyle(0xffdd77, 1);
+                playerGraphics.fillCircle(20, 20, 20);
+                playerGraphics.fillStyle(0xffaa44, 1);
+                playerGraphics.fillCircle(20, 20, 14);
+                playerGraphics.fillStyle(0xffeebb, 1);
+                playerGraphics.fillCircle(20, 20, 8);
+                playerGraphics.generateTexture('lumeniaPlayer', 40, 40);
+
+                // Orb (cahaya kecil)
+                let orbGfx = this.make.graphics({ add: false });
+                orbGfx.fillStyle(0xaaffdd, 1);
+                orbGfx.fillCircle(12, 12, 12);
+                orbGfx.fillStyle(0x88ffcc, 0.9);
+                orbGfx.fillCircle(12, 12, 7);
+                orbGfx.fillStyle(0xfff5b0, 1);
+                orbGfx.fillCircle(12, 12, 3);
+                orbGfx.generateTexture('lightOrb', 24, 24);
+
+                // Shadow (musuh gelap)
+                let shadowGfx = this.make.graphics({ add: false });
+                shadowGfx.fillStyle(0x331166, 1);
+                shadowGfx.fillCircle(18, 18, 18);
+                shadowGfx.fillStyle(0x220044, 1);
+                shadowGfx.fillCircle(18, 18, 12);
+                shadowGfx.fillStyle(0x5500aa, 0.7);
+                shadowGfx.fillCircle(18, 18, 6);
+                shadowGfx.generateTexture('darkShadow', 36, 36);
+            }
+
+            create() {
+                this.gameOverFlag = false;
+                CONFIG.spawnShadowInterval = 2200;
+                this.score = 0;
+                this.lives = CONFIG.startingLives;
+                this.invincible = false;
+                this.lastHitTime = 0;
+                
+                // Background efek bintang dinamis
+                this.backgroundStars = this.add.particles(0, 0, 'lumeniaPlayer', {
+                    x: { min: 0, max: CONFIG.width },
+                    y: { min: 0, max: CONFIG.height },
+                    speedX: { min: -20, max: 20 },
+                    speedY: { min: -20, max: 20 },
+                    lifespan: 4000,
+                    frequency: 300,
+                    scale: { start: 0.2, end: 0 },
+                    alpha: { start: 0.4, end: 0 },
+                    tint: [0xaaccff, 0xffccaa]
+                });
+                this.backgroundStars.setDepth(-1);
+
+                // Grup objek
+                this.orbs = this.physics.add.group();
+                this.shadows = this.physics.add.group();
+
+                // Player physics
+                this.player = this.physics.add.sprite(CONFIG.width / 2, CONFIG.height / 2, 'lumeniaPlayer');
+                this.player.setCollideWorldBounds(true);
+                this.player.setDisplaySize(42, 42);
+                this.player.setCircle(18);
+                this.player.setDepth(5);
+
+                // Efek glow (lingkaran berdenyut di sekitar player)
+                this.lumenGlow = this.add.circle(this.player.x, this.player.y, 28, 0xffdd88, 0.25);
+                this.lumenGlow.setDepth(4);
+                this.tweens.add({
+                    targets: this.lumenGlow,
+                    scaleX: 1.3,
+                    scaleY: 1.3,
+                    alpha: 0.1,
+                    duration: 700,
+                    yoyo: true,
+                    repeat: -1,
+                    ease: 'Sine.easeInOut'
+                });
+
+                // input keyboard
+                this.cursors = this.input.keyboard.addKeys({
+                    left: Phaser.Input.Keyboard.KeyCodes.LEFT,
+                    right: Phaser.Input.Keyboard.KeyCodes.RIGHT,
+                    up: Phaser.Input.Keyboard.KeyCodes.UP,
+                    down: Phaser.Input.Keyboard.KeyCodes.DOWN,
+                    a: Phaser.Input.Keyboard.KeyCodes.A,
+                    d: Phaser.Input.Keyboard.KeyCodes.D,
+                    w: Phaser.Input.Keyboard.KeyCodes.W,
+                    s: Phaser.Input.Keyboard.KeyCodes.S
+                });
+
+                // Text UI
+                this.scoreText = this.add.text(20, 18, '✨ LUMEN: 0', {
+                    fontFamily: 'monospace',
+                    fontSize: '26px',
+                    color: '#ffefc0',
+                    shadow: { offsetX: 2, offsetY: 2, color: '#441188', blur: 4, fill: true },
+                    fontStyle: 'bold'
+                }).setDepth(10);
+                
+                this.livesText = this.add.text(CONFIG.width - 140, 18, '❤️ NYAWA: ' + this.lives, {
+                    fontFamily: 'monospace',
+                    fontSize: '24px',
+                    color: '#ffbb99',
+                    shadow: { offsetX: 1, offsetY: 1, color: '#550000', blur: 3 }
+                }).setDepth(10);
+
+                // Partikel untuk koleksi cahaya
+                this.collectParticles = this.add.particles(0, 0, 'lightOrb', {
+                    lifespan: 500,
+                    speed: { min: 60, max: 150 },
+                    scale: { start: 0.5, end: 0 },
+                    tint: [0xffdd88, 0xaaffdd],
+                    quantity: 1
+                });
+                this.collectParticles.setDepth(8);
+
+                // Efek partikel saat terkena shadow
+                this.hitParticles = this.add.particles(0, 0, 'darkShadow', {
+                    lifespan: 450,
+                    speed: { min: 80, max: 200 },
+                    scale: { start: 0.4, end: 0 },
+                    tint: 0xaa44ff,
+                    quantity: 4
+                });
+                this.hitParticles.setDepth(8);
+
+                // Timer spawn orb dan shadow
+                this.time.addEvent({
+                    delay: CONFIG.spawnOrbInterval,
+                    callback: this.spawnLightOrb,
+                    callbackScope: this,
+                    loop: true
+                });
+                this.shadowSpawnEvent = this.time.addEvent({
+                    delay: CONFIG.spawnShadowInterval,
+                    callback: this.spawnShadow,
+                    callbackScope: this,
+                    loop: true
+                });
+
+                // Colliders
+                this.physics.add.overlap(this.player, this.orbs, this.collectOrb, null, this);
+                this.physics.add.overlap(this.player, this.shadows, this.hitShadow, null, this);
+
+                // Inisialisasi audio prosedural
+                this.generateSimpleSounds();
+
+                this.input.once('pointerdown', () => {
+                    if (this.sound.context &&
+                        this.sound.context.state === 'suspended') {
+                        this.sound.context.resume();
+                    }
+                });
+
+                // Teks instruksi kecil dinamis (fade in-out)
+                this.add.text(CONFIG.width/2, CONFIG.height - 55, '✦ KUMPULKAN CAHAYA ✦', {
+                    font: 'bold 14px monospace',
+                    color: '#cfb3ff'
+                }).setOrigin(0.5).setAlpha(0.7).setDepth(3);
+            }
+
+            generateSimpleSounds() {
+                // Membuat suara secara prosedural dengan AudioContext melalui Phaser's BaseSound
+                // Karena Phaser 3 bisa memakai Web Audio, buat dua suara pendek.
+                const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+                if (AudioContextClass) {
+                    try {
+                        const ctx = new AudioContextClass();
+                        // Suara pickup (nada lembut)
+                        const pickupBuffer = ctx.createBuffer(1, 2000, 44100);
+                        const data = pickupBuffer.getChannelData(0);
+                        for (let i = 0; i < data.length; i++) {
+                            let t = i / 44100;
+                            let freq = 880 * Math.exp(-t * 5);
+                            data[i] = Math.sin(2 * Math.PI * freq * t) * Math.exp(-t * 8) * 0.3;
+                        }
+                        const pickupSound = this.sound.add('pickupSoundProcedural', { loop: false });
+                        if (pickupSound && pickupSound.context) {
+                            // Tidak langsung assign, kita buat custom
+                        }
+                        // Simpan buffer untuk dimainkan? Phaser tidak mudah menerima buffer mentah, jadi gunakan cara sederhana: Tone.js? Tidak perlu.
+                        // Alternatif: gunakan Web Audio node independen.
+                        this.proceduralPickup = () => {
+                            const osc = ctx.createOscillator();
+                            const gain = ctx.createGain();
+                            osc.connect(gain);
+                            gain.connect(ctx.destination);
+                            osc.frequency.value = 880;
+                            gain.gain.value = 0.1;
+                            osc.start();
+                            gain.gain.exponentialRampToValueAtTime(0.00001, ctx.currentTime + 0.4);
+                            osc.stop(ctx.currentTime + 0.4);
+                        };
+                        this.proceduralHit = () => {
+                            const osc = ctx.createOscillator();
+                            const gain = ctx.createGain();
+                            osc.connect(gain);
+                            gain.connect(ctx.destination);
+                            osc.frequency.value = 240;
+                            gain.gain.value = 0.15;
+                            osc.start();
+                            gain.gain.exponentialRampToValueAtTime(0.00001, ctx.currentTime + 0.5);
+                            osc.stop(ctx.currentTime + 0.5);
+                        };
+                    } catch(e) { console.warn("audio not supported"); this.proceduralPickup = ()=>{}; this.proceduralHit = ()=>{}; }
+                } else {
+                    this.proceduralPickup = ()=>{};
+                    this.proceduralHit = ()=>{};
+                }
+            }
+            
+            playPickupSound() { if(this.proceduralPickup) this.proceduralPickup(); }
+            playHitSound() { if(this.proceduralHit) this.proceduralHit(); }
+
+            spawnLightOrb() {
+                if (this.gameOverFlag) return;
+                if (this.orbs.countActive(true) >= CONFIG.maxOrbs) return;
+                const x = Phaser.Math.Between(30, CONFIG.width - 30);
+                const y = Phaser.Math.Between(30, CONFIG.height - 30);
+                const orb = this.orbs.create(x, y, 'lightOrb');
+                orb.setDisplaySize(22, 22);
+                orb.setCircle(10);
+                orb.setVelocity(Phaser.Math.Between(-CONFIG.lightOrbSpeed/1.5, CONFIG.lightOrbSpeed/1.5),
+                                Phaser.Math.Between(-CONFIG.lightOrbSpeed/1.5, CONFIG.lightOrbSpeed/1.5));
+                orb.setBounce(0.8);
+                orb.setCollideWorldBounds(true);
+                // efek float
+                this.tweens.add({
+                    targets: orb,
+                    scaleX: 1.1,
+                    scaleY: 1.1,
+                    duration: 600,
+                    yoyo: true,
+                    repeat: -1,
+                    ease: 'Sine.easeInOut'
+                });
+            }
+
+            spawnShadow() {
+                if (this.gameOverFlag) return;
+                if (this.shadows.countActive(true) >= CONFIG.maxShadows) return;
+                let x, y;
+                if (Phaser.Math.Between(0, 1)) {
+                    x = Phaser.Math.Between(0, CONFIG.width);
+                    y = Phaser.Math.Between(0, 1) === 0 ? -20 : CONFIG.height + 20;
+                } else {
+                    x = Phaser.Math.Between(0, 1) === 0 ? -20 : CONFIG.width + 20;
+                    y = Phaser.Math.Between(0, CONFIG.height);
+                }
+                const shadow = this.shadows.create(x, y, 'darkShadow');
+                shadow.setDisplaySize(34, 34);
+                shadow.setCircle(16);
+                const angle = Phaser.Math.Angle.Between(x, y, this.player.x, this.player.y);
+                const velX = Math.cos(angle) * CONFIG.shadowSpeed;
+                const velY = Math.sin(angle) * CONFIG.shadowSpeed;
+                shadow.setVelocity(velX, velY);
+                shadow.setBounce(0.6);
+                shadow.setCollideWorldBounds(true);
+                shadow.setData('homing', true);
+                // Homing lambat (update arah tiap detik)
+                this.time.addEvent({
+                    delay: 500,
+                    callback: () => {
+                        if (shadow && shadow.active && !this.gameOverFlag && this.player && this.player.active) {
+                            const angleToPlayer = Phaser.Math.Angle.Between(shadow.x, shadow.y, this.player.x, this.player.y);
+                            const currentVel = shadow.body.velocity;
+                            const newVelX = Math.cos(angleToPlayer) * CONFIG.shadowSpeed;
+                            const newVelY = Math.sin(angleToPlayer) * CONFIG.shadowSpeed;
+                            shadow.setVelocity(newVelX, newVelY);
+                        }
+                    },
+                    callbackScope: this,
+                    loop: true,
+                    delay: 380
+                });
+                shadow.setDepth(4);
+            }
+
+            collectOrb(player, orb) {
+                orb.destroy();
+                this.score += CONFIG.pointsPerOrb;
+                this.scoreText.setText(`✨ LUMEN: ${this.score}`);
+                // Efek partikel
+                this.collectParticles.emitParticleAt(orb.x, orb.y);
+                this.playPickupSound();
+                // Efek scale player sesaat
+                this.tweens.add({
+                    targets: this.player,
+                    scaleX: 1.2,
+                    scaleY: 1.2,
+                    duration: 100,
+                    yoyo: true,
+                    ease: 'Back.Out'
+                });
+                // tambahan efek lingkaran
+                const spark = this.add.circle(orb.x, orb.y, 8, 0xffef88, 0.8);
+                this.tweens.add({ targets: spark, scaleX: 0, scaleY: 0, alpha: 0, duration: 200, onComplete: () => spark.destroy() });
+            }
+
+            hitShadow(player, shadow) {
+                if (this.gameOverFlag) return;
+                if (this.invincible) return;
+                const nowTime = this.time.now;
+                if (nowTime - this.lastHitTime < CONFIG.invincibleDuration) return;
+                
+                this.lives -= CONFIG.shadowDamage;
+                this.livesText.setText(`❤️ NYAWA: ${this.lives}`);
+                this.playHitSound();
+                // Efek damage
+                this.cameras.main.shake(180, 0.008);
+                this.hitParticles.emitParticleAt(shadow.x, shadow.y);
+                // efek flash putih
+                this.cameras.main.flash(180, 100, 40, 80, false);
+                
+                if (this.lives <= 0) {
+                    this.lives = 0;
+                    this.gameOver();
+                    return;
+                }
+                
+                // invincible frames
+                this.invincible = true;
+                this.lastHitTime = nowTime;
+                player.setTint(0xffaaaa);
+                // invincible blinking
+                this.time.delayedCall(CONFIG.invincibleDuration, () => {
+                    if (this.player && this.player.active) {
+                        this.player.clearTint();
+                        this.invincible = false;
+                    }
+                });
+                // knockback
+                const dx = player.x - shadow.x;
+                const dy = player.y - shadow.y;
+                const len = Math.hypot(dx, dy);
+                if (len > 0.01) {
+                    const knockX = (dx / len) * 180;
+                    const knockY = (dy / len) * 180;
+                    player.setVelocity(knockX, knockY);
+                    this.time.delayedCall(200, () => {
+                        if (player && player.body) player.setVelocity(0,0);
+                    });
+                }
+                // Hapus shadow yang menabrak untuk mengurangi kepadatan
+                shadow.destroy();
+            }
+
+            gameOver() {
+                if (this.gameOverFlag) return;
+                this.gameOverFlag = true;
+                this.physics.pause();
+                this.player.setTint(0x8866aa);
+                this.player.setAlpha(0.7);
+                // panel game over stylish
+                const overlay = this.add.rectangle(0, 0, CONFIG.width, CONFIG.height, 0x03001a, 0.7);
+                overlay.setOrigin(0).setDepth(20);
+                const gameOverText = this.add.text(CONFIG.width/2, CONFIG.height/2 - 70, '☾ GAME OVER ☽', {
+                    font: 'bold 44px monospace',
+                    color: '#ffbbdd',
+                    shadow: { offsetX: 4, offsetY: 4, color: '#440066', blur: 12 }
+                }).setOrigin(0.5).setDepth(21);
+                const finalScore = this.add.text(CONFIG.width/2, CONFIG.height/2 - 5, `✨ LUMEN total : ${this.score}`, {
+                    font: '28px monospace',
+                    color: '#f9eec1'
+                }).setOrigin(0.5).setDepth(21);
+                const replayBtn = this.add.text(CONFIG.width/2, CONFIG.height/2 + 60, '⟳ ULANGI PERJALANAN ⟳', {
+                    font: 'bold 20px monospace',
+                    color: '#bbddff',
+                    backgroundColor: '#331155',
+                    padding: { x: 20, y: 8 }
+                }).setOrigin(0.5).setDepth(21).setInteractive({ useHandCursor: true });
+                replayBtn.on('pointerdown', () => {
+                    this.scene.restart();
+                });
+                replayBtn.on('pointerover', () => replayBtn.setStyle({ color: '#ffffaa', backgroundColor: '#552288' }));
+                replayBtn.on('pointerout', () => replayBtn.setStyle({ color: '#bbddff', backgroundColor: '#331155' }));
+            }
+
+            update() {
+                if (this.gameOverFlag) return;
+                // gerakan player
+                let moveX = 0;
+                let moveY = 0;
+                if (this.cursors.left.isDown || this.cursors.a.isDown) moveX = -1;
+                else if (this.cursors.right.isDown || this.cursors.d.isDown) moveX = 1;
+                if (this.cursors.up.isDown || this.cursors.w.isDown) moveY = -1;
+                else if (this.cursors.down.isDown || this.cursors.s.isDown) moveY = 1;
+                if (moveX !== 0 || moveY !== 0) {
+                    this.player.setVelocity(moveX * CONFIG.playerSpeed, moveY * CONFIG.playerSpeed);
+                    // animasi kecil - efek trail
+                } else {
+                    this.player.setVelocity(0, 0);
+                }
+                // update glow position
+                if (this.lumenGlow && this.player) {
+                    this.lumenGlow.setPosition(this.player.x, this.player.y);
+                }
+                // Rotasi player kecil sesuai arah gerak
+                if (this.player.body.velocity.x !== 0 || this.player.body.velocity.y !== 0) {
+                    const angle = Math.atan2(this.player.body.velocity.y, this.player.body.velocity.x);
+                    this.player.rotation = angle + Math.PI/2;
+                } else {
+                    this.player.rotation += 0.02;
+                }
+                
+                // Hapus orb & shadow yang keluar batas tidak terlalu masalah karena world bounds, tetapi akan tetap. 
+                // Tingkatkan kesulitan dinamis? sedikit: jika score tinggi, spawn shadow lebih cepat (optional)
+                if (this.score > 400 && CONFIG.spawnShadowInterval === 2200) {
+                    // ubah event spawn shadow biar lebih cepat tapi tidak double, agar fair
+                    const ev = this.time.getEvents().find(ev => ev.callback === this.spawnShadow && ev.loop);
+                    if (ev && ev.delay === 2200) ev.reset({ delay: 1700, loop: true });
+                    CONFIG.spawnShadowInterval = 1700; // ubah referensi saja
+                } else if (this.score > 800 && CONFIG.spawnShadowInterval !== 1200) {
+                    const ev = this.time.getEvents().find(ev => ev.callback === this.spawnShadow && ev.loop);
+                    if (ev && ev.delay === 1700) ev.reset({ delay: 1200, loop: true });
+                    CONFIG.spawnShadowInterval = 1200;
+                }
+            }
+        }
+
+        // Konfigurasi Phaser
+        const config = {
+            type: Phaser.AUTO,
+            width: CONFIG.width,
+            height: CONFIG.height,
+            parent: 'game-container',
+            physics: {
+                default: 'arcade',
+                arcade: {
+                    gravity: { y: 0 },
+                    debug: false,
+                    fps: 60
+                }
+            },
+            scene: LumeniaGame,
+            backgroundColor: CONFIG.backgroundColor,
+            scale: {
+                mode: Phaser.Scale.FIT,
+                autoCenter: Phaser.Scale.CENTER_BOTH
+            },
+            transparent: false,
+            pixelArt: false,
+            antialias: true
+        };
+        
+        window.addEventListener('load', () => {
+            gameInstance = new Phaser.Game(config);
+        });
+    })();
+</script>
+</body>
+</html>
